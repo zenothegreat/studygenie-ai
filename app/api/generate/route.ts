@@ -1,83 +1,77 @@
 import { NextResponse } from "next/server";
+import { chunkText } from "@/lib/chunkText";
+import { mergeResults } from "@/lib/mergeResults";
 
 export async function POST(req: Request) {
-  const formData = await req.formData();
-  const text = (formData.get("text") as string) || "";
-
-  // 👉 Auto fallback if no API key
-  if (!process.env.OPENROUTER_API_KEY) {
-    return NextResponse.json({
-      result: {
-        summary: "This is a demo summary of the provided content.",
-        flashcards: [
-          { q: "What is this?", a: "A demo flashcard." }
-        ],
-        questions: [
-          "Explain the concept.",
-          "List key points."
-        ],
-        difficulty: "Medium"
-      }
-    });
-  }
-
   try {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "http://localhost:3000",
-        "X-Title": "StudyGenie AI"
-      },
-      body: JSON.stringify({
-        model: "openrouter/auto",
-        messages: [
-          {
-            role: "user",
-            content: `
+    const { input, difficulty } = await req.json();
+
+    if (!input) {
+      return NextResponse.json({ error: "No input" }, { status: 400 });
+    }
+
+    const chunks = chunkText(input, 3000);
+
+    const results = [];
+
+    for (const chunk of chunks) {
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "openai/gpt-4o-mini",
+          messages: [
+            {
+              role: "system",
+              content: `
 Return ONLY JSON:
 
 {
   "summary": "...",
-  "flashcards": [{"q":"...","a":"..."}],
+  "flashcards": [{ "q": "...", "a": "..." }],
   "questions": ["..."],
-  "difficulty": "Easy/Medium/Hard"
+  "quiz": [{ "question": "...", "options": ["..."], "correct": 0 }]
 }
+              `,
+            },
+            {
+              role: "user",
+              content: chunk,
+            },
+          ],
+        }),
+      });
 
-Content:
-${text}
-`
-          }
-        ]
-      })
-    });
+      const data = await response.json();
 
-    const data = await response.json();
+      let content = data.choices?.[0]?.message?.content;
 
-    let parsed;
+      content = content
+        .replace(/```json/g, "")
+        .replace(/```/g, "")
+        .trim();
 
-    try {
-      parsed = JSON.parse(data.choices[0].message.content);
-    } catch {
-      parsed = {
-        summary: data.choices[0].message.content,
-        flashcards: [],
-        questions: [],
-        difficulty: "Medium"
-      };
+      const parsed = JSON.parse(content);
+
+      results.push(parsed);
     }
 
-    return NextResponse.json({ result: parsed });
+    const merged = mergeResults(results);
+
+    return NextResponse.json({
+      ...merged,
+      difficulty,
+    });
 
   } catch (err) {
-    return NextResponse.json({
-      result: {
-        summary: "Error occurred. Showing fallback.",
-        flashcards: [],
-        questions: [],
-        difficulty: "Medium"
-      }
-    });
+    console.error(err);
+
+    return NextResponse.json(
+      { error: "Failed to process input" },
+      { status: 500 }
+    );
   }
 }
